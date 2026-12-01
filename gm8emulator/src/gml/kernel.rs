@@ -6995,9 +6995,39 @@ impl Game {
         unimplemented!("Called unimplemented kernel function draw_highscore")
     }
 
-    pub fn show_message_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
+    pub fn show_message_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function show_message_ext")
+        let (message, button1, button2, button3) =
+            expect_args!(args, [bytes, bytes, bytes, bytes])?;
+        let message = self.decode_str(message.as_ref()).into_owned();
+        let buttons = [
+            self.decode_str(button1.as_ref()).into_owned(),
+            self.decode_str(button2.as_ref()).into_owned(),
+            self.decode_str(button3.as_ref()).into_owned(),
+        ];
+        let title = self.window_caption.clone();
+
+        // show_message_ext has no TAS event representation yet. Fail explicitly
+        // rather than opening a live dialog during replay or recording an
+        // interaction that cannot be reproduced.
+        if self.play_type != PlayType::Normal {
+            return Err(gml::Error::FunctionError(
+                "show_message_ext".into(),
+                "show_message_ext is not supported during TAS recording or replay yet".into(),
+            ));
+        }
+
+        let result = crate::dialog::show_message_ext(
+            &title,
+            &message,
+            [&buttons[0], &buttons[1], &buttons[2]],
+        );
+        self.clear_input_after_dialog();
+        let result = result.map_err(|error| {
+            gml::Error::FunctionError("show_message_ext".into(), error)
+        })?;
+
+        Ok(result.into())
     }
 
     pub fn message_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
