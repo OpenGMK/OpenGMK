@@ -13,6 +13,7 @@ pub mod glx {
 extern "C" {
     fn glXQueryVersion(dpy: *mut Display, major: *mut c_int, minor: *mut c_int) -> Bool;
     fn glXQueryExtensionsString(dpy: *mut Display, screen: c_int) -> *const c_char;
+    fn glXGetClientString(dpy: *mut Display, name: c_int) -> *const c_char;
     fn glXChooseFBConfig(dpy: *mut Display, screen: c_int, attr_list: *const c_int, elements: *mut c_int) -> *mut GLXFBConfig;
     fn glXGetFBConfigAttrib(dpy: *mut Display, config: GLXFBConfig, attribute: c_int, value: *mut c_int) -> c_int;
     fn glXGetProcAddressARB(name: *const u8) -> *mut c_void;
@@ -62,6 +63,7 @@ const CONTEXT_PROFILE_MASK_ARB: c_int = 0x9126;
 const CONTEXT_FORWARD_COMPATIBLE_BIT_ARB: c_int = 0x0002;
 const CONTEXT_CORE_PROFILE_BIT_ARB: c_int = 0x00000001;
 const SWAP_INTERVAL_EXT: c_int = 0x20F1;
+const GLX_EXTENSIONS: c_int = 3;
 
 const GLX_CC_ATTRIBS: &[c_int] = &[
     CONTEXT_MAJOR_VERSION_ARB, 3,
@@ -78,7 +80,9 @@ pub struct GlxGuts {
     pub visual: u32,
     fb_config: GLXFBConfig,
     glXCreateContextAttribsARB: unsafe extern "C" fn(*mut Display, GLXFBConfig, GLXContext, c_int, *const c_int) -> GLXContext,
-    glXSwapIntervalEXT: unsafe extern "C" fn(*mut Display, GLXDrawable, interval: c_int),
+    // GLX_EXT_swap_control is optional. Some GLX implementations expose it
+    // through the client extension string but do not provide the entry point.
+    glXSwapIntervalEXT: Option<unsafe extern "C" fn(*mut Display, GLXDrawable, interval: c_int)>,
 }
 
 pub fn glx_init(display: *mut Display, screen: u32) {
@@ -109,23 +113,49 @@ pub fn glx_init(display: *mut Display, screen: u32) {
             }
         }
         let fb_config = *configs.add(best_sc_idx as _);
-        let e = glXQueryExtensionsString(display, screen as _);
-        if e.is_null() { panic!("bruh"); }
-        let extensions = std::ffi::CStr::from_ptr(e).to_str().unwrap();
-        let mut has_cc = false;
-        let mut has_gpa = false;
-        let mut has_swc = false;
-        for extension in extensions.split(" ") {
-            match extension {
-                "GLX_ARB_create_context" => has_cc = true,
-                "GLX_ARB_get_proc_address" => has_gpa = true,
-                "GLX_EXT_swap_control" => has_swc = true,
-                _ => (),
-            }
+        // GLX has separate client and server extension strings. Querying only
+        // glXQueryExtensionsString() misses client-side extensions such as
+        // GLX_ARB_get_proc_address and GLX_EXT_swap_control on Mesa/WSL.
+        let server_ext_ptr = glXQueryExtensionsString(display, screen as _);
+        let client_ext_ptr = glXGetClientString(display, GLX_EXTENSIONS);
+        if server_ext_ptr.is_null() || client_ext_ptr.is_null() {
+            panic!("failed to query GLX client/server extensions");
         }
-        if !(has_cc && has_gpa && has_swc) { panic!("upgrade your drivers Thanks"); }
-        let glXCreateContextAttribsARB = std::mem::transmute::<_, unsafe extern "C" fn(*mut Display, GLXFBConfig, GLXContext, c_int, *const c_int) -> GLXContext>(glXGetProcAddressARB("glXCreateContextAttribsARB\0".as_ptr().cast()));
-        let glXSwapIntervalEXT = std::mem::transmute::<_, unsafe extern "C" fn(*mut Display, GLXDrawable, interval: c_int)>(glXGetProcAddressARB("glXSwapIntervalEXT\0".as_ptr().cast()));
+        let server_extensions = std::ffi::CStr::from_ptr(server_ext_ptr)
+            .to_string_lossy();
+        let client_extensions = std::ffi::CStr::from_ptr(client_ext_ptr)
+            .to_string_lossy();
+        let has_server_extension = |name: &str| server_extensions.split_ascii_whitespace().any(|ext| ext == name);
+        let has_client_extension = |name: &str| client_extensions.split_ascii_whitespace().any(|ext| ext == name);
+
+        // Creating the requested OpenGL 3.3 core context requires support on
+        // both sides of GLX. GLX_ARB_get_proc_address is not checked here:
+        // this program already requires GLX 1.4, where that function is core.
+        if !has_server_extension("GLX_ARB_create_context")
+            || !has_client_extension("GLX_ARB_create_context")
+        {
+            panic!("OpenGMK requires GLX_ARB_create_context on both the GLX client and server");
+        }
+
+        let create_context_ptr = glXGetProcAddressARB("glXCreateContextAttribsARB\0".as_ptr().cast());
+        if create_context_ptr.is_null() {
+            panic!("GLX_ARB_create_context is advertised, but glXCreateContextAttribsARB is unavailable");
+        }
+        let glXCreateContextAttribsARB = std::mem::transmute::<_, unsafe extern "C" fn(*mut Display, GLXFBConfig, GLXContext, c_int, *const c_int) -> GLXContext>(create_context_ptr);
+
+        // Swap-control is only a presentation preference; lack of it must not
+        // prevent the game from starting. Check the client extension list and
+        // verify the entry point before storing the optional function pointer.
+        let glXSwapIntervalEXT = if has_client_extension("GLX_EXT_swap_control") {
+            let swap_interval_ptr = glXGetProcAddressARB("glXSwapIntervalEXT\0".as_ptr().cast());
+            if swap_interval_ptr.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute::<_, unsafe extern "C" fn(*mut Display, GLXDrawable, interval: c_int)>(swap_interval_ptr))
+            }
+        } else {
+            None
+        };
         let mut depth: c_int = 0;
         _ = glXGetFBConfigAttrib(display, fb_config, DEPTH_SIZE, &mut depth);
         let mut visual: c_int = 0;
@@ -196,12 +226,19 @@ impl PlatformImpl {
 
     pub unsafe fn set_swap_interval(&self, n: u32) -> bool {
         let glx = GLX.as_ref().unwrap();
-        (glx.glXSwapIntervalEXT)(glx.xlib, self.window, n as _);
-        true
+        if let Some(set_swap_interval) = glx.glXSwapIntervalEXT {
+            set_swap_interval(glx.xlib, self.window, n as _);
+            true
+        } else {
+            false
+        }
     }
 
     pub unsafe fn get_swap_interval(&self) -> u32 {
         let glx = GLX.as_ref().unwrap();
+        if glx.glXSwapIntervalEXT.is_none() {
+            return 0;
+        }
         let mut v: c_uint = 0;
         glXQueryDrawable(glx.xlib, self.window, SWAP_INTERVAL_EXT, &mut v);
         v as _
