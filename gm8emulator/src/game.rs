@@ -1645,7 +1645,9 @@ impl Game {
         // Update some stored vars
         let mut room_state = room_state;
         std::mem::swap(&mut self.room, &mut room_state);
-        if self.room.persistent && !self.game_start {
+        // `self.room` is now the room being entered and `room_state` the room
+        // being left, so persistence must be tested on the room we are leaving.
+        if room_state.persistent && !self.game_start {
             self.stored_rooms.push(room_state);
         }
         // clearing input here breaks direct keyboard checks, so just step instead
