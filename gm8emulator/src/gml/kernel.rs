@@ -6852,14 +6852,67 @@ impl Game {
         unimplemented!("Called unimplemented kernel function show_text")
     }
 
-    pub fn show_message(&mut self, _args: &[Value]) -> gml::Result<Value> {
-        // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function show_message")
+    /// A modal native dialog temporarily owns keyboard and mouse input. Events
+    /// (especially key-up events) may not reach the game window while it is open,
+    /// so discard the pre-dialog held state before resuming the game.
+    fn clear_input_after_dialog(&mut self) {
+        self.input.keyboard_clear_all();
+        self.input.mouse_clear_all();
     }
 
-    pub fn show_question(&mut self, _args: &[Value]) -> gml::Result<Value> {
+    pub fn show_message(&mut self, args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 1
-        unimplemented!("Called unimplemented kernel function show_question")
+        let message = expect_args!(args, [bytes])?;
+        let message = self.decode_str(message.as_ref()).into_owned();
+        let title = self.window_caption.clone();
+
+        match self.play_type {
+            PlayType::Normal => {
+                let result = crate::dialog::show_message(&title, &message);
+                self.clear_input_after_dialog();
+                result.map_err(|error| gml::Error::FunctionError("show_message".into(), error))?;
+            },
+            PlayType::Record => {
+                let result = crate::dialog::show_message(&title, &message);
+                self.clear_input_after_dialog();
+                result.map_err(|error| gml::Error::FunctionError("show_message".into(), error))?;
+                self.stored_events.push_back(replay::Event::ShowMessage);
+            },
+            PlayType::Replay => match self.stored_events.pop_front() {
+                Some(replay::Event::ShowMessage) => (),
+                _ => return Err(gml::Error::ReplayError("show_message".into())),
+            },
+        }
+
+        Ok(Default::default())
+    }
+
+    pub fn show_question(&mut self, args: &[Value]) -> gml::Result<Value> {
+        // Expected arg count: 1
+        let message = expect_args!(args, [bytes])?;
+        let message = self.decode_str(message.as_ref()).into_owned();
+        let title = self.window_caption.clone();
+
+        let answer = match self.play_type {
+            PlayType::Normal => {
+                let result = crate::dialog::show_question(&title, &message);
+                self.clear_input_after_dialog();
+                result.map_err(|error| gml::Error::FunctionError("show_question".into(), error))?
+            },
+            PlayType::Record => {
+                let result = crate::dialog::show_question(&title, &message);
+                self.clear_input_after_dialog();
+                let answer = result.map_err(|error| gml::Error::FunctionError("show_question".into(), error))?;
+                self.stored_events.push_back(replay::Event::ShowQuestion(answer.into()));
+                answer
+            },
+            PlayType::Replay => match self.stored_events.pop_front() {
+                Some(replay::Event::ShowQuestion(answer)) => answer.is_truthy(),
+                _ => return Err(gml::Error::ReplayError("show_question".into())),
+            },
+        };
+
+        Ok(answer.into())
     }
 
     pub fn show_error(&mut self, args: &[Value]) -> gml::Result<Value> {
@@ -6942,9 +6995,39 @@ impl Game {
         unimplemented!("Called unimplemented kernel function draw_highscore")
     }
 
-    pub fn show_message_ext(&mut self, _args: &[Value]) -> gml::Result<Value> {
+    pub fn show_message_ext(&mut self, args: &[Value]) -> gml::Result<Value> {
         // Expected arg count: 4
-        unimplemented!("Called unimplemented kernel function show_message_ext")
+        let (message, button1, button2, button3) =
+            expect_args!(args, [bytes, bytes, bytes, bytes])?;
+        let message = self.decode_str(message.as_ref()).into_owned();
+        let buttons = [
+            self.decode_str(button1.as_ref()).into_owned(),
+            self.decode_str(button2.as_ref()).into_owned(),
+            self.decode_str(button3.as_ref()).into_owned(),
+        ];
+        let title = self.window_caption.clone();
+
+        // show_message_ext has no TAS event representation yet. Fail explicitly
+        // rather than opening a live dialog during replay or recording an
+        // interaction that cannot be reproduced.
+        if self.play_type != PlayType::Normal {
+            return Err(gml::Error::FunctionError(
+                "show_message_ext".into(),
+                "show_message_ext is not supported during TAS recording or replay yet".into(),
+            ));
+        }
+
+        let result = crate::dialog::show_message_ext(
+            &title,
+            &message,
+            [&buttons[0], &buttons[1], &buttons[2]],
+        );
+        self.clear_input_after_dialog();
+        let result = result.map_err(|error| {
+            gml::Error::FunctionError("show_message_ext".into(), error)
+        })?;
+
+        Ok(result.into())
     }
 
     pub fn message_background(&mut self, _args: &[Value]) -> gml::Result<Value> {
