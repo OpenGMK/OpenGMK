@@ -91,9 +91,8 @@ where
         match &settings.backdata {
             Some(data) => {
                 enc.write_u32::<LE>(1)?;
-                let mut backdata_enc = ZlibWriter::new();
-                backdata_enc.write_buffer(&data)?;
-                backdata_enc.finish(&mut enc)?;
+                enc.write_u32::<LE>(data.len() as u32)?;
+                enc.write_buffer(&data)?;
             },
             None => {
                 enc.write_u32::<LE>(0)?;
@@ -103,9 +102,8 @@ where
         match &settings.frontdata {
             Some(data) => {
                 enc.write_u32::<LE>(1)?;
-                let mut frontdata_enc = ZlibWriter::new();
-                frontdata_enc.write_buffer(&data)?;
-                frontdata_enc.finish(&mut enc)?;
+                enc.write_u32::<LE>(data.len() as u32)?;
+                enc.write_buffer(&data)?;
             },
             None => {
                 enc.write_u32::<LE>(0)?;
@@ -120,9 +118,8 @@ where
             // we need to write two redundant "true"s here.
             enc.write_u32::<LE>(1)?;
             enc.write_u32::<LE>(1)?;
-            let mut ci_enc = ZlibWriter::new();
-            ci_enc.write_buffer(&data)?;
-            ci_enc.finish(&mut enc)?;
+            enc.write_u32::<LE>(data.len() as u32)?;
+            enc.write_buffer(&data)?;
         },
         None => {
             enc.write_u32::<LE>(0)?;
