@@ -192,7 +192,9 @@ where
                     output.set_len(len);
                 }
                 cfg.read_exact(&mut output)?;
-                Ok(Some(output.into_boxed_slice()))
+                let mut image = Vec::new();
+                inflate(&output).read_to_end(&mut image)?;
+                Ok(Some(image.into_boxed_slice()))
             } else {
                 Ok(None)
             }
