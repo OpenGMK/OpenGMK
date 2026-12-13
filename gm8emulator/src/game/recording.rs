@@ -11,12 +11,14 @@ mod popup_dialog;
 mod savestate_window;
 mod set_mouse_dialog;
 mod time_tree;
+mod time_tree_window;
 mod window;
 
 use crate::{
     game::{
         recording::{
             instance_report::InstanceReport,
+            time_tree::TimeTree,
             window::{EmulatorContext, Openable, Window},
         },
         replay::{self, Replay},
@@ -433,6 +435,7 @@ pub enum WindowKind {
     Keybindings,
     Macro(usize),
     Console(usize),
+    TimeTree,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -802,6 +805,7 @@ impl Game {
                 WindowKind::Keybindings => windows.push((Box::new(keybinds::KeybindWindow::open(0)), false)),
                 WindowKind::Macro(id) => windows.push((Box::new(macro_window::MacroWindow::open(*id)), false)),
                 WindowKind::Console(id) => windows.push((Box::new(console::ConsoleWindow::open(*id)), false)),
+                WindowKind::TimeTree => windows.push((Box::new(time_tree_window::TimeTreeWindow::open(0)), false)),
                 WindowKind::Control
                 | WindowKind::Game
                 | WindowKind::InstanceReports
@@ -810,7 +814,7 @@ impl Game {
             }
         }
 
-        let mut time_tree = time_tree::TimeTree::from_savestates(
+        let mut time_tree = TimeTree::from_savestates(
             &save_paths, &mut save_buffer, &savestate.replay, cached_savestate_slot,
         );
         if config.current_frame == 0 {
@@ -861,12 +865,12 @@ impl Game {
             win_padding: Vec2(0.0, 0.0),
             modal_window_handler: None,
         }
-        .run(&mut context);
+        .run(&mut context, &mut time_tree);
     }
 }
 
 impl UIState<'_> {
-    fn run(mut self, context: &mut imgui::Context) {
+    fn run(mut self, context: &mut imgui::Context, time_tree: &mut TimeTree) {
         'gui: loop {
             let time_start = Instant::now();
 
@@ -890,7 +894,7 @@ impl UIState<'_> {
             // ImGui windows
             // todo: maybe separate control logic from the windows at some point so we can close control/savestate/input windows
             //       and still have the keyboard shortcuts and everything working. Collapsing them is good enough for now.
-            if !self.update_windows(&mut frame, &fps_text) {
+            if !self.update_windows(&mut frame, &fps_text, time_tree) {
                 break 'gui;
             }
 
@@ -1085,7 +1089,7 @@ impl UIState<'_> {
 
     /// Updates all imgui windows (including the context menus and menu bar)
     /// Returns false if the application should exit
-    fn update_windows(&mut self, frame: &mut imgui::Ui, fps_text: &String) -> bool {
+    fn update_windows(&mut self, frame: &mut imgui::Ui, fps_text: &String, time_tree: &mut TimeTree) -> bool {
         // Update menu bar
         if !self.show_menu_bar(frame) {
             return false;
@@ -1102,6 +1106,7 @@ impl UIState<'_> {
             new_rand: &mut self.new_rand,
             err_string: &mut self.err_string,
             replay: &mut self.replay,
+            time_tree,
             config: &mut self.config,
 
             keyboard_state: &mut self.keyboard_state,

@@ -4,6 +4,7 @@ use crate::{
             instance_report::InstanceReport,
             keybinds::{Binding, Keybindings},
             popup_dialog::Dialog,
+            time_tree::TimeTree,
             KeyState, ProjectConfig, WindowKind,
         },
         replay::{FrameRng, Replay},
@@ -25,6 +26,7 @@ pub struct EmulatorContext<'a> {
     pub config: &'a mut ProjectConfig,
     pub err_string: &'a mut Option<String>,
     pub replay: &'a mut Replay,
+    pub(super) time_tree: &'a mut TimeTree,
 
     pub keyboard_state: &'a mut [KeyState; 256],
     pub mouse_state: &'a mut [KeyState; 3],

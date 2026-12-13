@@ -4,13 +4,13 @@ use crate::game::{
 };
 use std::{borrow::Cow, io::ErrorKind, mem, path::PathBuf};
 
-struct TimeTreeNode {
-    frame: usize,
+pub(super) struct TimeTreeNode {
+    pub(super) frame: usize,
     data: NodeData,
 }
 
 impl TimeTreeNode {
-    fn parent(&self) -> Option<usize> {
+    pub(super) fn parent(&self) -> Option<usize> {
         match self.data {
             NodeData::Root { .. } => None,
             NodeData::Segment { parent, .. } => Some(parent),
@@ -33,11 +33,13 @@ enum NodeData {
 
 #[derive(Default)]
 pub(super) struct TimeTree {
-    nodes: Vec<Option<TimeTreeNode>>,
-    savestate_nodes: Vec<Option<usize>>,
-    quicksave_node: Option<usize>,
+    pub(super) nodes: Vec<Option<TimeTreeNode>>,
+    pub(super) savestate_nodes: Vec<Option<usize>>,
+    pub(super) quicksave_node: Option<usize>,
     current_replay_branch_edge: Option<usize>,
-    current_replay_branch_frame: usize,
+    pub(super) current_replay_branch_frame: usize,
+    // The playhead can be past the last frame shared with a savestate.
+    pub(super) snapshot_frame: usize,
 }
 
 // Construction
@@ -141,15 +143,28 @@ impl TimeTree {
 impl TimeTree {
     pub(super) fn set_branch_to_quicksave(&mut self) {
         self.set_branch_to_node(self.quicksave_node.unwrap());
+        self.snapshot_frame = self.current_replay_branch_frame;
     }
 
     pub(super) fn match_current_replay(&mut self, replay: &Replay, current_frame: usize) {
         (self.current_replay_branch_edge, self.current_replay_branch_frame) = self.match_prefix(replay, current_frame);
+        self.snapshot_frame = current_frame;
     }
 
     pub(super) fn set_branch_to_node(&mut self, node_id: usize) {
         self.current_replay_branch_edge = Some(node_id);
         self.current_replay_branch_frame = self.nodes[node_id].as_ref().unwrap().frame;
+    }
+
+    pub(super) fn current_replay_edge_at(&self, frame: usize) -> Option<usize> {
+        let mut edge = self.current_replay_branch_edge?;
+        while let Some(parent) = self.nodes[edge].as_ref().unwrap().parent() {
+            if self.nodes[parent].as_ref().unwrap().frame < frame {
+                break;
+            }
+            edge = parent;
+        }
+        Some(edge)
     }
 }
 
