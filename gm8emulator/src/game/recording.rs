@@ -10,6 +10,7 @@ mod menu_bar;
 mod popup_dialog;
 mod savestate_window;
 mod set_mouse_dialog;
+mod time_tree;
 mod window;
 
 use crate::{
@@ -595,6 +596,7 @@ impl Game {
         let mut err_string: Option<String> = None;
 
         let savestate;
+        let mut cached_savestate_slot = None;
         let mut renderer_state;
 
         macro_rules! load_backup_recording {
@@ -669,7 +671,10 @@ impl Game {
 
             if pause && save_paths[config.quicksave_slot].exists() {
                 match SaveState::from_file(&save_paths[config.quicksave_slot], &mut save_buffer) {
-                    Ok(save) => savestate = save,
+                    Ok(save) => {
+                        savestate = save;
+                        cached_savestate_slot = Some(config.quicksave_slot);
+                    },
                     Err(e) => {
                         // Just to initialize renderer_state and keep the compiler happy, this won't be used...
                         renderer_state = ui_renderer_state.clone();
@@ -693,6 +698,8 @@ impl Game {
                         save_paths[config.quicksave_slot].file_name(),
                         err,
                     ));
+                } else {
+                    cached_savestate_slot = Some(config.quicksave_slot);
                 }
                 if config.is_read_only {
                     load_backup_recording!();
@@ -702,6 +709,7 @@ impl Game {
             let save_path = start_save_path.unwrap_or(&save_paths[config.quicksave_slot]);
             match SaveState::from_file(&save_path, &mut save_buffer) {
                 Ok(state) => {
+                    cached_savestate_slot = save_paths.iter().position(|path| path == save_path);
                     let (rep, ren) = state.clone().load_into(self);
                     config.current_frame = rep.frame_count();
 
@@ -800,6 +808,16 @@ impl Game {
                 | WindowKind::Input
                 | WindowKind::Savestates => panic!("Control windows can not be stored in project config"),
             }
+        }
+
+        let mut time_tree = time_tree::TimeTree::from_savestates(
+            &save_paths, &mut save_buffer, &savestate.replay, cached_savestate_slot,
+        );
+        if config.current_frame == 0 {
+            // A paused start may have a quicksave from a different timeline.
+            time_tree.match_current_replay(&replay, 0);
+        } else {
+            time_tree.set_branch_to_quicksave();
         }
 
         /* ----------------------
