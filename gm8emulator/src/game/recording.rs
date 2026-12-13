@@ -723,6 +723,8 @@ impl Game {
                                     replay = rep
                                 },
                             }
+                        } else {
+                            replay = rep;
                         }
                     } else {
                         replay = rep;
