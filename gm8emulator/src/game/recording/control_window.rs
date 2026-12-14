@@ -63,7 +63,7 @@ impl Window for ControlWindow {
                 || info.keybind_pressed(Binding::Quickload)
             {
                 if *info.startup_successful {
-                    info.savestate_load(info.config.quicksave_slot);
+                    info.savestate_load(info.config.quicksave_slot, !info.config.is_read_only);
                 }
             }
 

@@ -153,7 +153,7 @@ impl EmulatorContext<'_> {
         }
     }
 
-    pub fn savestate_load(&mut self, slot: usize) -> bool {
+    pub fn savestate_load(&mut self, slot: usize, with_replay: bool) -> bool {
         *self.run_until_frame = None;
         let quicksave = slot == self.config.quicksave_slot;
         let node = if quicksave {
@@ -162,7 +162,7 @@ impl EmulatorContext<'_> {
             self.time_tree.savestate_nodes.get(slot).copied().flatten()
         };
         let Some(node_id) = node else { return false };
-        if self.config.is_read_only {
+        if !with_replay {
             let target_frame = self.time_tree.nodes[node_id].as_ref().unwrap().frame;
             self.time_tree.advance_branch_to(self.replay, self.config.current_frame, target_frame);
             if !self.time_tree.validate_savestate(node_id) {
@@ -177,7 +177,7 @@ impl EmulatorContext<'_> {
             let Some(state) = self.savestate_from_slot(slot) else { return false };
             state
         };
-        self.savestate_load_from_state(state, node_id);
+        self.savestate_load_from_state(state, node_id, with_replay);
         true
     }
 
@@ -247,7 +247,7 @@ impl EmulatorContext<'_> {
         }
     }
 
-    fn savestate_load_from_state(&mut self, state: SaveState, node_id: usize) {
+    fn savestate_load_from_state(&mut self, state: SaveState, node_id: usize, with_replay: bool) {
         *self.clean_state = state.clean_state;
         let (new_replay, new_renderer_state) = state.load_into(self.game);
         *self.renderer_state = new_renderer_state;
@@ -267,7 +267,7 @@ impl EmulatorContext<'_> {
 
         self.config.current_frame = new_replay.frame_count();
 
-        if !self.config.is_read_only {
+        if with_replay {
             *self.replay = new_replay;
             self.time_tree.set_branch_to_node(node_id);
         }
