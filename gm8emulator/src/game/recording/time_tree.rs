@@ -74,9 +74,13 @@ impl TimeTree {
         tree
     }
 
-    fn insert_replay(&mut self, mut replay: Cow<'_, Replay>) -> usize {
+    fn insert_replay(&mut self, replay: Cow<'_, Replay>) -> usize {
+        let (edge, matched_frames) = self.match_prefix(&replay, replay.frame_count());
+        self.insert_suffix(replay, edge, matched_frames)
+    }
+
+    fn insert_suffix(&mut self, mut replay: Cow<'_, Replay>, edge: Option<usize>, matched_frames: usize) -> usize {
         let frame_count = replay.frame_count();
-        let (edge, matched_frames) = self.match_prefix(&replay, frame_count);
         let parent_id = match edge {
             Some(node_id) if matched_frames < self.nodes[node_id].as_ref().unwrap().frame => {
                 self.split_edge(node_id, matched_frames)
@@ -168,6 +172,70 @@ impl TimeTree {
     }
 }
 
+// Savestate management
+impl TimeTree {
+    // The snapshot ends at the playhead. A memory-only quicksave has no disk slot.
+    pub(super) fn add_savestate(&mut self, slot: Option<usize>, replay: Cow<'_, Replay>) -> usize {
+        let frame = replay.frame_count();
+        let matched = frame.min(self.current_replay_branch_frame);
+        let edge = self.current_replay_edge_at(matched);
+        let node_id = self.insert_suffix(replay, edge, matched);
+        if frame >= self.current_replay_branch_frame {
+            self.set_branch_to_node(node_id);
+        }
+        if let Some(slot) = slot {
+            self.savestate_nodes[slot] = Some(node_id);
+        }
+        node_id
+    }
+
+    // Only for deletion. Saving to an occupied slot replaces its node directly.
+    pub(super) fn remove_savestate(&mut self, slot: usize) {
+        self.savestate_nodes[slot] = None;
+    }
+
+    pub(super) fn set_quicksave_node(&mut self, node_id: usize) {
+        self.quicksave_node = Some(node_id);
+    }
+
+    // Prune only after all slot and quicksave changes so an overwrite can reuse the old path.
+    pub(super) fn prune(&mut self) {
+        let mut candidates = Vec::new();
+        for (id, node) in self.nodes.iter().enumerate() {
+            let Some(node) = node else { continue };
+            if self.quicksave_node != Some(id) && !self.savestate_nodes.contains(&Some(id)) {
+                candidates.push((node.frame, id));
+            }
+        }
+        // Children always have a later frame than their parent, regardless of ID reuse.
+        candidates.sort_unstable();
+        for (_, id) in candidates.into_iter().rev() {
+            let parent = self.nodes[id].as_ref().unwrap().parent();
+            let mut children = self
+                .nodes
+                .iter()
+                .enumerate()
+                .filter_map(|(child, node)| (node.as_ref()?.parent() == Some(id)).then_some(child));
+            match (children.next(), children.next()) {
+                (None, _) => {
+                    self.nodes[id] = None;
+                    if self.current_replay_branch_edge == Some(id) {
+                        self.current_replay_branch_edge = parent;
+                        self.current_replay_branch_frame = parent.map_or(0, |p| self.nodes[p].as_ref().unwrap().frame);
+                    }
+                },
+                (Some(child), None) if parent.is_some() => {
+                    self.merge_edges(id, child);
+                    if self.current_replay_branch_edge == Some(id) {
+                        self.current_replay_branch_edge = Some(child);
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+}
+
 // Node operations
 impl TimeTree {
     fn find_matching_child(&self, parent_id: usize, first_frame: &Frame) -> Option<(usize, &[Frame])> {
@@ -201,5 +269,14 @@ impl TimeTree {
         self.nodes[child_id] =
             Some(TimeTreeNode { frame: end_frame, data: NodeData::Segment { parent: new_node_id, frames: suffix } });
         new_node_id
+    }
+
+    // Keep the child's ID and move both frame segments into its incoming edge.
+    fn merge_edges(&mut self, id: usize, child: usize) {
+        let NodeData::Segment { parent, mut frames } = self.nodes[id].take().unwrap().data else { unreachable!() };
+        let child = self.nodes[child].as_mut().unwrap();
+        let NodeData::Segment { frames: suffix, .. } = &mut child.data else { unreachable!() };
+        frames.append(suffix);
+        child.data = NodeData::Segment { parent, frames };
     }
 }
