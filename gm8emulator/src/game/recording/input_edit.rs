@@ -13,6 +13,7 @@ use crate::{
 
 use super::popup_dialog::{string_input::RNGSelect, Dialog, DialogState};
 use imgui::*;
+use std::collections::BTreeMap;
 
 #[derive(PartialEq, Eq)]
 enum MouseSelection {
@@ -203,6 +204,12 @@ impl Window for InputEditWindow {
             ) {
                 let mut row_color_stack = RowColorStack::new(info.frame);
 
+                // Leave the header blank so the frame seek area doesn't suggest loading a specific slot.
+                info.frame.table_setup_column_with(TableColumnSetup::with_flags_and_init_width_or_weight(
+                    "",
+                    TableColumnFlags::WIDTH_FIXED | TableColumnFlags::NO_RESIZE | TableColumnFlags::NO_REORDER,
+                    TOTAL_INPUT_TABLE_HEIGHT,
+                ));
                 info.frame.table_setup_column_with(TableColumnSetup::with_flags("Frame", TableColumnFlags::NO_REORDER));
                 for key in self.keys.iter() {
                     if let Ok(button) = Button::try_from(*key) {
@@ -335,8 +342,8 @@ impl Openable<Self> for InputEditWindow {
 }
 
 impl InputEditWindow {
-    const ADDITIONAL_COLUMNS: usize = 3; // Frame counter, RNG Seed and Mouse columns
-    const ADDITIONAL_COLUMNS_INFRONT: usize = 1; // How many of the above column are in front of all the key buttons (only Frame column)
+    const ADDITIONAL_COLUMNS: usize = 4; // Save, Frame, RNG and Mouse
+    const ADDITIONAL_COLUMNS_INFRONT: usize = 2; // Save and Frame precede the key columns
 
     fn new() -> Self {
         Self {
@@ -673,10 +680,34 @@ impl InputEditWindow {
         }
 
         let start_index = clipped_above as usize;
+        let visible_rows = start_index..clipped_below as usize;
+        let mut saves_by_frame = BTreeMap::new();
+        for (slot, &node_id) in info.time_tree.savestate_nodes.iter().enumerate() {
+            let Some(id) = node_id else { continue };
+            let save_frame = info.time_tree.nodes[id].as_ref().unwrap().frame;
+            if !visible_rows.contains(&save_frame) {
+                continue;
+            }
+            // Slots are in ascending order. Only a current-path save can replace an earlier slot.
+            let on_path = info.time_tree.validate_savestate(id);
+            let entry = saves_by_frame.entry(save_frame).or_insert((slot + 1, on_path));
+            if on_path && !entry.1 {
+                *entry = (slot + 1, true);
+            }
+        }
+
+        let _align = frame.push_style_var(StyleVar::SelectableTextAlign([0.5, 0.5]));
+        let draw_number = |label: String| {
+            let _spacing = frame.push_style_var(StyleVar::ItemSpacing([0.0, 0.0]));
+            let _hovered = frame.push_style_color(StyleColor::HeaderHovered, [0.0; 4]);
+            let _active = frame.push_style_color(StyleColor::HeaderActive, [0.0; 4]);
+            frame.selectable_config(label).size([0.0, TOTAL_INPUT_TABLE_HEIGHT]).build();
+        };
+
         if start_index < config.current_frame {
             row_color_stack.set_table_color(TableColor::DISABLED);
         }
-        for i in start_index..(clipped_below as usize) {
+        for i in visible_rows {
             frame.table_next_row_with_height(TableRowFlags::empty(), TOTAL_INPUT_TABLE_HEIGHT);
 
             if self.is_selecting != MouseSelection::None
@@ -692,7 +723,14 @@ impl InputEditWindow {
             }
 
             frame.table_set_column_index(0);
-            frame.text(i.to_string());
+            if let Some(&(slot, on_path)) = saves_by_frame.get(&i) {
+                if on_path {
+                    frame.table_set_bg_color(TableBgTarget::CELL_BG, frame.style_color(StyleColor::Button));
+                }
+                draw_number(format!("{slot}##save"));
+            }
+            frame.table_set_column_index(1);
+            draw_number(format!("{i}##frame"));
 
             let mut any_button_hovered = false;
             for j in 0..self.keys.len() {
