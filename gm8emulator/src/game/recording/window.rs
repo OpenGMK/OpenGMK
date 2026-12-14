@@ -129,10 +129,12 @@ impl EmulatorContext<'_> {
         if slot >= self.save_paths.len() {
             false
         } else {
-            let mut savestate_replay = self.replay.clone();
-
-            // make sure the saved replay is only up to the savestate.
-            savestate_replay.truncate_frames(self.config.current_frame);
+            let savestate_replay = Replay {
+                start_time: self.replay.start_time,
+                start_seed: self.replay.start_seed,
+                startup_events: self.replay.startup_events.clone(),
+                frames: self.replay.frames[..self.config.current_frame].to_vec(),
+            };
 
             let state = SaveState::from(self.game, savestate_replay, self.renderer_state.clone(), *self.clean_state);
             let result = self.savestate_save_to_file(slot, &state);
