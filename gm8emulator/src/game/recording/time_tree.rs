@@ -160,6 +160,14 @@ impl TimeTree {
         self.current_replay_branch_frame = self.nodes[node_id].as_ref().unwrap().frame;
     }
 
+    // An edit invalidates the matched prefix starting at the first changed input.
+    pub(super) fn rewind_branch(&mut self, frame: usize) {
+        if frame < self.current_replay_branch_frame {
+            self.current_replay_branch_edge = self.current_replay_edge_at(frame);
+            self.current_replay_branch_frame = frame;
+        }
+    }
+
     pub(super) fn current_replay_edge_at(&self, frame: usize) -> Option<usize> {
         let mut edge = self.current_replay_branch_edge?;
         while let Some(parent) = self.nodes[edge].as_ref().unwrap().parent() {
@@ -169,6 +177,38 @@ impl TimeTree {
             edge = parent;
         }
         Some(edge)
+    }
+
+    // Use the pre-step input index and the completed frame, including its events.
+    pub(super) fn advance_branch(&mut self, frame_index: usize, frame: &Frame) {
+        if frame_index != self.current_replay_branch_frame {
+            return;
+        }
+        let Some(edge) = self.current_replay_branch_edge else { return };
+        let node = self.nodes[edge].as_ref().unwrap();
+        if frame_index == node.frame {
+            let Some((child, _)) = self.find_matching_child(edge, frame) else { return };
+            self.current_replay_branch_edge = Some(child);
+        } else {
+            let NodeData::Segment { frames, .. } = &node.data else { unreachable!() };
+            let start_frame = node.frame - frames.len();
+            if frames[frame_index - start_frame] != *frame {
+                return;
+            }
+        }
+        self.current_replay_branch_frame += 1;
+    }
+
+    pub(super) fn advance_branch_to(&mut self, replay: &Replay, current_frame: usize, target_frame: usize) {
+        if self.current_replay_branch_frame < current_frame {
+            return;
+        }
+        for index in self.current_replay_branch_frame..target_frame.min(replay.frame_count()) {
+            self.advance_branch(index, &replay.frames[index]);
+            if self.current_replay_branch_frame == index {
+                break;
+            }
+        }
     }
 }
 
@@ -232,6 +272,27 @@ impl TimeTree {
                 },
                 _ => (),
             }
+        }
+    }
+}
+
+// Savestate queries
+impl TimeTree {
+    pub(super) fn validate_savestate(&self, node_id: usize) -> bool {
+        let Some(node) = self.nodes.get(node_id).and_then(Option::as_ref) else { return false };
+        self.find_nearest_savestate(node.frame) == Some(node_id)
+    }
+
+    // Return a node ID so a memory-only quicksave is eligible too.
+    pub(super) fn find_nearest_savestate(&self, target_frame: usize) -> Option<usize> {
+        let limit = target_frame.min(self.current_replay_branch_frame);
+        let mut id = self.current_replay_branch_edge?;
+        loop {
+            let node = self.nodes[id].as_ref().unwrap();
+            if node.frame <= limit && (self.quicksave_node == Some(id) || self.savestate_nodes.contains(&Some(id))) {
+                return Some(id);
+            }
+            id = node.parent()?;
         }
     }
 }
