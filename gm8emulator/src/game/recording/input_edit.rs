@@ -174,6 +174,7 @@ impl Window for InputEditWindow {
                     new_mouse_pos.1,
                     info.replay,
                 );
+                info.time_tree.rewind_branch(frame);
             }
             self.setting_mouse_pos_for_frame = None;
             self.setting_mouse_pos_end_frame = None;
@@ -306,6 +307,7 @@ impl Window for InputEditWindow {
                 for frame_index in start..(end + 1) {
                     info.replay.get_frame_mut(frame_index).unwrap().new_seed = new_seed.clone();
                 }
+                info.time_tree.rewind_branch(start);
                 self.is_selecting = MouseSelection::None; // Once the dialog is submitted, stop displaying the selection
             },
             DialogState::Open => {
@@ -418,6 +420,7 @@ impl InputEditWindow {
                     let frame_index = self.context_menu_indices.0;
 
                     self.update_replay_keystate(frame_index, key_index, self.context_menu_keystate, replay);
+                    info.time_tree.rewind_branch(frame_index);
 
                     self.is_selecting = MouseSelection::None;
                     self.context_menu = false;
@@ -430,6 +433,7 @@ impl InputEditWindow {
                     for frame_index in start..end {
                         self.update_replay_keystate(frame_index, key_index, state, replay);
                     }
+                    info.time_tree.rewind_branch(start);
 
                     self.is_selecting = MouseSelection::None;
                     self.context_menu = false;
@@ -444,25 +448,26 @@ impl InputEditWindow {
             let end = usize::max(self.selection_start_index, self.selection_end_index);
 
             if frame.menu_item("Add 1 frame before") {
-                self.add_frames(info.replay, start, 1);
+                self.add_frames(info, start, 1);
                 self.context_menu = false;
             } else if frame.menu_item("Add 10 frames before") {
-                self.add_frames(info.replay, start, 10);
+                self.add_frames(info, start, 10);
                 self.context_menu = false;
             } else if frame.menu_item("Add 50 frames before") {
-                self.add_frames(info.replay, start, 50);
+                self.add_frames(info, start, 50);
                 self.context_menu = false;
             } else if frame.menu_item("Add 1 frame after") {
-                self.add_frames(info.replay, start, 1);
+                self.add_frames(info, start, 1);
                 self.context_menu = false;
             } else if frame.menu_item("Add 10 frames after") {
-                self.add_frames(info.replay, start, 10);
+                self.add_frames(info, start, 10);
                 self.context_menu = false;
             } else if frame.menu_item("Add 50 frames after") {
-                self.add_frames(info.replay, start, 50);
+                self.add_frames(info, start, 50);
                 self.context_menu = false;
             } else if frame.menu_item("Delete frame(s)") {
                 self.delete_frames(replay, start, end);
+                info.time_tree.rewind_branch(start);
                 self.context_menu = false;
             } else if frame.menu_item("Set Mouse") {
                 if let Some(current_frame) = replay.get_frame(start) {
@@ -776,6 +781,7 @@ impl InputEditWindow {
                         None | Some(FrameRng::Override(_)) => 1,
                         Some(FrameRng::Increment(count)) => count + 1,
                     }));
+                    info.time_tree.rewind_branch(i);
                 } else if frame.is_mouse_clicked(imgui::MouseButton::Right) {
                     current_frame.new_seed = match current_frame.new_seed {
                         None => None,
@@ -788,8 +794,10 @@ impl InputEditWindow {
                             }
                         },
                     };
+                    info.time_tree.rewind_branch(i);
                 } else if frame.is_mouse_clicked(imgui::MouseButton::Middle) {
                     current_frame.new_seed = None;
+                    info.time_tree.rewind_branch(i);
                 }
             }
             let current_frame = replay.get_frame(i).unwrap();
@@ -832,6 +840,7 @@ impl InputEditWindow {
                         prev_frame.map(|f| f.mouse_y).unwrap_or(0),
                         *replay,
                     );
+                    info.time_tree.rewind_branch(i);
                 }
             }
 
@@ -864,6 +873,7 @@ impl InputEditWindow {
         match self.is_selecting {
             MouseSelection::Left => {
                 if info.frame.is_mouse_released(imgui::MouseButton::Left) {
+                    let start = usize::min(self.selection_start_index, self.selection_end_index);
                     if self.selection_start_index == self.selection_end_index {
                         let mut target_state =
                             self.states[self.selection_start_index][self.selection_column.unwrap()].clone();
@@ -877,7 +887,6 @@ impl InputEditWindow {
                         );
                     } else {
                         let key_index = self.selection_column.unwrap();
-                        let start = usize::min(self.selection_start_index, self.selection_end_index);
                         let end = usize::max(self.selection_start_index, self.selection_end_index);
                         for frame_index in start..end {
                             let mut target_state = self.states[frame_index][key_index].clone();
@@ -886,6 +895,7 @@ impl InputEditWindow {
                             self.update_replay_keystate(frame_index, key_index, target_state, info.replay);
                         }
                     }
+                    info.time_tree.rewind_branch(start);
                     self.is_selecting = MouseSelection::None;
                 }
             },
@@ -910,15 +920,16 @@ impl InputEditWindow {
         }
     }
 
-    fn add_frames(&mut self, replay: &mut Replay, index: usize, count: usize) {
+    fn add_frames(&mut self, info: &mut EmulatorContext, index: usize, count: usize) {
         if count != 0 {
             let mut i = count;
             while i != 0 {
                 i -= 1;
-                replay.insert_new_frame(index);
+                info.replay.insert_new_frame(index);
             }
 
-            self.update_keys(replay);
+            info.time_tree.rewind_branch(index);
+            self.update_keys(info.replay);
         }
     }
 

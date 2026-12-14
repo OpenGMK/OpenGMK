@@ -264,6 +264,7 @@ impl ControlWindow {
             // if we write a new frame in the middle of the recording, truncate all following frames
             if info.replay.frame_count() > info.config.current_frame {
                 info.replay.truncate_frames(info.config.current_frame);
+                info.time_tree.rewind_branch(info.config.current_frame);
             }
 
             let new_frame = info.replay.new_frame();
@@ -289,13 +290,14 @@ impl ControlWindow {
             *info.game_running = false;
         }
 
-        info.config.current_frame += 1;
-
         if !info.config.is_read_only {
             for ev in info.game.stored_events.iter() {
                 frame.events.push(ev.clone());
             }
         }
+        info.time_tree.advance_branch(info.config.current_frame, frame);
+        info.config.current_frame += 1;
+
         info.game.stored_events.clear();
         for (i, state) in info.keyboard_state.iter_mut().enumerate() {
             state.reset_to(info.game.input.keyboard_check_direct(i as u8));
