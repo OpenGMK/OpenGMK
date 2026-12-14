@@ -42,7 +42,9 @@ impl Window for TimeTreeWindow {
                         TimeTree::from_savestates(info.save_paths, info.save_buffer, &info.savestate.replay, None);
                     info.time_tree.match_current_replay(info.replay, info.config.current_frame);
                 }
-                ui.child_window("##time_tree_graph").horizontal_scrollbar(true).build(|| draw_tree(ui, info.time_tree));
+                ui.child_window("##time_tree_graph")
+                    .horizontal_scrollbar(true)
+                    .build(|| draw_tree(ui, info.time_tree, info.config.current_frame));
             },
         );
     }
@@ -135,8 +137,7 @@ fn place_branch(views: &mut [Option<NodeView>], id: usize, column: &mut usize) {
     }
 }
 
-fn draw_tree(ui: &Ui, tree: &TimeTree) {
-    let current_frame = tree.snapshot_frame;
+fn draw_tree(ui: &Ui, tree: &TimeTree, current_frame: usize) {
     let (mut views, current_id) = build_views(tree, current_frame);
     let mut columns = 0;
     for id in 0..views.len() {

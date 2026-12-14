@@ -38,8 +38,6 @@ pub(super) struct TimeTree {
     pub(super) quicksave_node: Option<usize>,
     current_replay_branch_edge: Option<usize>,
     pub(super) current_replay_branch_frame: usize,
-    // The playhead can be past the last frame shared with a savestate.
-    pub(super) snapshot_frame: usize,
 }
 
 // Construction
@@ -147,12 +145,10 @@ impl TimeTree {
 impl TimeTree {
     pub(super) fn set_branch_to_quicksave(&mut self) {
         self.set_branch_to_node(self.quicksave_node.unwrap());
-        self.snapshot_frame = self.current_replay_branch_frame;
     }
 
     pub(super) fn match_current_replay(&mut self, replay: &Replay, current_frame: usize) {
         (self.current_replay_branch_edge, self.current_replay_branch_frame) = self.match_prefix(replay, current_frame);
-        self.snapshot_frame = current_frame;
     }
 
     pub(super) fn set_branch_to_node(&mut self, node_id: usize) {
