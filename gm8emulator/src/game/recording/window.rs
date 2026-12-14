@@ -14,7 +14,7 @@ use crate::{
     imgui_utils::Vec2,
     render::RendererState,
 };
-use std::path::PathBuf;
+use std::{borrow::Cow, path::PathBuf};
 
 pub struct EmulatorContext<'a> {
     pub game: &'a mut Game,
@@ -141,25 +141,52 @@ impl EmulatorContext<'_> {
             let state = SaveState::from(self.game, savestate_replay, self.renderer_state.clone(), *self.clean_state);
             let result = self.savestate_save_to_file(slot, &state);
             if slot == self.config.quicksave_slot {
+                // The in-memory quicksave is replaced even if writing the file failed.
+                let node_id = self.time_tree.add_savestate(result.then_some(slot), Cow::Borrowed(&state.replay));
+                self.time_tree.set_quicksave_node(node_id);
                 *self.savestate = state;
+            } else if result {
+                self.time_tree.add_savestate(Some(slot), Cow::Owned(state.into_replay()));
             }
+            self.time_tree.prune();
             result
         }
     }
 
     pub fn savestate_load(&mut self, slot: usize) -> bool {
         *self.run_until_frame = None;
-        if slot == self.config.quicksave_slot {
-            self.savestate_load_from_state(self.savestate.clone());
-            true
+        let quicksave = slot == self.config.quicksave_slot;
+        let node = if quicksave {
+            self.time_tree.quicksave_node
         } else {
-            self.savestate_load_from_slot(slot)
+            self.time_tree.savestate_nodes.get(slot).copied().flatten()
+        };
+        let Some(node_id) = node else { return false };
+        if self.config.is_read_only {
+            let target_frame = self.time_tree.nodes[node_id].as_ref().unwrap().frame;
+            self.time_tree.advance_branch_to(self.replay, self.config.current_frame, target_frame);
+            if !self.time_tree.validate_savestate(node_id) {
+                *self.err_string = Some("Savestate is not part of recording.\nPlease load a savestate that's part of the current recording or try again in Read/Write mode.".into());
+                return false;
+            }
         }
+
+        let state = if quicksave {
+            self.savestate.clone()
+        } else {
+            let Some(state) = self.savestate_from_slot(slot) else { return false };
+            state
+        };
+        self.savestate_load_from_state(state, node_id);
+        true
     }
 
     pub fn savestate_set_quicksave_slot(&mut self, slot: usize) -> bool {
+        let Some(node_id) = self.time_tree.savestate_nodes.get(slot).copied().flatten() else { return false };
         if let Some(state) = self.savestate_from_slot(slot) {
             *self.savestate = state;
+            self.time_tree.set_quicksave_node(node_id);
+            self.time_tree.prune();
             self.config.quicksave_slot = slot;
             self.config.save();
             true
@@ -173,8 +200,13 @@ impl EmulatorContext<'_> {
         match state.save_to_file(&path, self.save_buffer) {
             Ok(()) => true,
             Err(err) => {
+                if matches!(err, savestate::WriteError::IncompleteWrite(_)) {
+                    self.time_tree.remove_savestate(slot);
+                }
                 *self.err_string = Some(match err {
-                    savestate::WriteError::IOErr(err) => format!("Failed to write savestate #{}: {}", slot, err),
+                    savestate::WriteError::IOErr(err) | savestate::WriteError::IncompleteWrite(err) => {
+                        format!("Failed to write savestate #{}: {}", slot, err)
+                    },
                     savestate::WriteError::CompressErr(err) => {
                         format!("Failed to compress savestate #{}: {}", slot, err)
                     },
@@ -215,16 +247,7 @@ impl EmulatorContext<'_> {
         }
     }
 
-    fn savestate_load_from_slot(&mut self, slot: usize) -> bool {
-        if let Some(state) = self.savestate_from_slot(slot) {
-            self.savestate_load_from_state(state);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn savestate_load_from_state(&mut self, state: SaveState) {
+    fn savestate_load_from_state(&mut self, state: SaveState, node_id: usize) {
         *self.clean_state = state.clean_state;
         let (new_replay, new_renderer_state) = state.load_into(self.game);
         *self.renderer_state = new_renderer_state;
@@ -244,13 +267,9 @@ impl EmulatorContext<'_> {
 
         self.config.current_frame = new_replay.frame_count();
 
-        if self.config.is_read_only {
-            if !self.replay.contains_part(&new_replay) {
-                *self.err_string = Some("Savestate is not part of recording.\nPlease load a savestate that's part of the current recording or try again in Read/Write mode.".into());
-                *self.game_running = false;
-            }
-        } else {
+        if !self.config.is_read_only {
             *self.replay = new_replay;
+            self.time_tree.set_branch_to_node(node_id);
         }
         self.config.rerecords += 1;
         self.config.save();
