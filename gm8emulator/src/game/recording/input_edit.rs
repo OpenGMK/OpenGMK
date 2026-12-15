@@ -37,6 +37,7 @@ pub struct InputEditWindow {
     keys: Vec<u8>,
     states: Vec<Vec<KeyState>>,
     last_frame: usize,
+    last_rerecords: u64,
     scroll_y: f32,
     hovered_text: Option<&'static str>,
     scroll_to_current_frame: bool,
@@ -148,10 +149,12 @@ impl Window for InputEditWindow {
 
     fn show_window(&mut self, info: &mut EmulatorContext) {
         // todo: figure out a better system for when to update this.
-        if self.last_frame != info.config.current_frame || !self.updated {
+        let frame_changed = self.last_frame != info.config.current_frame || !self.updated;
+        if frame_changed || self.last_rerecords != info.config.rerecords {
             self.updated = true;
             self.last_frame = info.config.current_frame;
-            self.scroll_to_current_frame = true;
+            self.last_rerecords = info.config.rerecords;
+            self.scroll_to_current_frame |= frame_changed;
             self.update_keys(info.replay);
         }
 
@@ -352,6 +355,7 @@ impl InputEditWindow {
             keys: Vec::new(),
             states: Vec::new(),
             last_frame: 0,
+            last_rerecords: 0,
             scroll_y: 0.0,
             hovered_text: None,
             scroll_to_current_frame: false,
