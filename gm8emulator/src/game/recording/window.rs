@@ -153,6 +153,34 @@ impl EmulatorContext<'_> {
         }
     }
 
+    pub fn seek_to_frame(&mut self, target: usize) {
+        if !self.config.is_read_only || !*self.startup_successful || target == self.config.current_frame {
+            return;
+        }
+
+        if target < self.config.current_frame {
+            *self.run_until_frame = None;
+            let Some(node_id) = self.time_tree.find_nearest_savestate(target) else {
+                *self.err_string = Some("No matching savestate at or before the requested frame.".into());
+                return;
+            };
+            // The quicksave in memory can differ from the file in the same slot.
+            let state = if self.time_tree.quicksave_node == Some(node_id) {
+                self.savestate.clone()
+            } else {
+                let slot = self.time_tree.savestate_nodes.iter().position(|&id| id == Some(node_id)).unwrap();
+                let Some(state) = self.savestate_from_slot(slot) else {
+                    self.err_string.get_or_insert_with(|| "Could not load the matching savestate.".into());
+                    return;
+                };
+                state
+            };
+            self.savestate_load_from_state(state, node_id, false);
+        }
+
+        *self.run_until_frame = (target > self.config.current_frame).then_some(target);
+    }
+
     pub fn savestate_load(&mut self, slot: usize, with_replay: bool) -> bool {
         *self.run_until_frame = None;
         let quicksave = slot == self.config.quicksave_slot;

@@ -30,7 +30,7 @@ impl Window for ControlWindow {
             self.update_texts(info);
 
             let run_until_frame = if let Some(frame) = *info.run_until_frame {
-                if frame > info.config.current_frame {
+                if frame > info.config.current_frame && (!info.config.is_read_only || frame <= info.replay.frame_count()) {
                     true
                 } else {
                     *info.run_until_frame = None;
@@ -131,6 +131,9 @@ impl Window for ControlWindow {
             if info.frame.button_with_size(read_only_label, [content_width, 20.0])
                 || info.keybind_pressed(Binding::ToggleReadOnly)
             {
+                if info.config.is_read_only {
+                    *info.run_until_frame = None;
+                }
                 info.config.is_read_only = !info.config.is_read_only;
                 info.config.save();
             }

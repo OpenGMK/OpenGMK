@@ -697,11 +697,17 @@ impl InputEditWindow {
         }
 
         let _align = frame.push_style_var(StyleVar::SelectableTextAlign([0.5, 0.5]));
-        let draw_number = |label: String| {
+        let double_click = frame.is_mouse_double_clicked(imgui::MouseButton::Left);
+        let mut seek_target = None;
+        let mut draw_number = |label: &str, row: usize| {
+            let _id = frame.push_id_usize(row);
             let _spacing = frame.push_style_var(StyleVar::ItemSpacing([0.0, 0.0]));
             let _hovered = frame.push_style_color(StyleColor::HeaderHovered, [0.0; 4]);
             let _active = frame.push_style_color(StyleColor::HeaderActive, [0.0; 4]);
             frame.selectable_config(label).size([0.0, TOTAL_INPUT_TABLE_HEIGHT]).build();
+            if double_click && frame.is_item_hovered() {
+                seek_target = Some(row);
+            }
         };
 
         if start_index < config.current_frame {
@@ -723,14 +729,14 @@ impl InputEditWindow {
             }
 
             frame.table_set_column_index(0);
-            if let Some(&(slot, on_path)) = saves_by_frame.get(&i) {
-                if on_path {
-                    frame.table_set_bg_color(TableBgTarget::CELL_BG, frame.style_color(StyleColor::Button));
-                }
-                draw_number(format!("{slot}##save"));
+            let save = saves_by_frame.get(&i);
+            if let Some((_, true)) = save {
+                frame.table_set_bg_color(TableBgTarget::CELL_BG, frame.style_color(StyleColor::Button));
             }
+            let label = save.map(|(slot, _)| format!("{slot}###save"));
+            draw_number(label.as_deref().unwrap_or("###save"), i);
             frame.table_set_column_index(1);
-            draw_number(format!("{i}##frame"));
+            draw_number(&format!("{i}##frame"), i);
 
             let mut any_button_hovered = false;
             for j in 0..self.keys.len() {
@@ -904,6 +910,9 @@ impl InputEditWindow {
                 TableRowFlags::empty(),
                 (float_count - clipped_below) * TOTAL_INPUT_TABLE_HEIGHT,
             );
+        }
+        if let Some(target) = seek_target {
+            info.seek_to_frame(target);
         }
     }
 
