@@ -34,7 +34,7 @@ use crate::GameVersion;
 use byteorder::LE;
 use std::{
     fmt::{self, Display},
-    io,
+    io::{self, Read},
 };
 
 pub trait Asset: Sized {
@@ -118,19 +118,28 @@ impl From<&str> for PascalString {
 
 /// Helper trait to read big blocks of raw data.
 pub trait ReadChunk: io::Read {
-    fn read_chunk(&mut self, len: usize) -> io::Result<Vec<u8>> {
-        // safety: read_exact specifies to expect buf to be uninitialized and never read from it
-        let mut buf = Vec::with_capacity(len);
-        unsafe { buf.set_len(len) };
-        self.read_exact(&mut buf[..])?;
-        Ok(buf)
+    fn read_chunk(&mut self, len: usize) -> io::Result<Vec<u8>>
+    where
+        Self: Sized
+    {
+        let mut buf = Vec::new();
+        buf.reserve_exact(len); // NB: uninitialized!
+        if self.by_ref().take(len as u64).read_to_end(&mut buf)? == len
+        {
+            io::Result::Ok(buf)
+        } else {
+            io::Result::Err(io::ErrorKind::UnexpectedEof.into()) // TODO: more descriptive error?
+        }
     }
 }
 impl<R> ReadChunk for R where R: io::Read {}
 
 // pascal-string extension for easy use
 pub trait ReadPascalString: byteorder::ReadBytesExt + io::Read + ReadChunk {
-    fn read_pas_string(&mut self) -> io::Result<PascalString> {
+    fn read_pas_string(&mut self) -> io::Result<PascalString>
+    where
+        Self: Sized
+    {
         let len = self.read_u32::<LE>()? as usize;
         let buf = self.read_chunk(len)?;
         Ok(PascalString(buf.into_boxed_slice()))
