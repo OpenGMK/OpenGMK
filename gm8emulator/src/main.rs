@@ -1,6 +1,7 @@
 mod action;
 mod asset;
 mod game;
+mod dialog;
 mod gml;
 mod handleman;
 mod imgui_key_utils;
@@ -41,6 +42,14 @@ fn help(argv0: &str, opts: getopts::Options) {
 }
 
 fn main() {
+    // Private child-process entry point for isolated GTK dialogs. Keeping GTK
+    // in a separate process prevents its GDK/Xlib event loop from conflicting
+    // with the emulator's ramen/GLX event handling.
+    #[cfg(target_os = "linux")]
+    if env::args().nth(1).as_deref() == Some("--__opengmk-dialog-helper") {
+        process::exit(dialog::helper_main());
+    }
+
     process::exit(xmain());
 }
 
