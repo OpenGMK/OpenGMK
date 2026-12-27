@@ -10,12 +10,15 @@ mod menu_bar;
 mod popup_dialog;
 mod savestate_window;
 mod set_mouse_dialog;
+mod time_tree;
+mod time_tree_window;
 mod window;
 
 use crate::{
     game::{
         recording::{
             instance_report::InstanceReport,
+            time_tree::TimeTree,
             window::{EmulatorContext, Openable, Window},
         },
         replay::{self, Replay},
@@ -432,6 +435,7 @@ pub enum WindowKind {
     Keybindings,
     Macro(usize),
     Console(usize),
+    TimeTree,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -595,6 +599,7 @@ impl Game {
         let mut err_string: Option<String> = None;
 
         let savestate;
+        let mut cached_savestate_slot = None;
         let mut renderer_state;
 
         macro_rules! load_backup_recording {
@@ -669,7 +674,10 @@ impl Game {
 
             if pause && save_paths[config.quicksave_slot].exists() {
                 match SaveState::from_file(&save_paths[config.quicksave_slot], &mut save_buffer) {
-                    Ok(save) => savestate = save,
+                    Ok(save) => {
+                        savestate = save;
+                        cached_savestate_slot = Some(config.quicksave_slot);
+                    },
                     Err(e) => {
                         // Just to initialize renderer_state and keep the compiler happy, this won't be used...
                         renderer_state = ui_renderer_state.clone();
@@ -693,6 +701,8 @@ impl Game {
                         save_paths[config.quicksave_slot].file_name(),
                         err,
                     ));
+                } else {
+                    cached_savestate_slot = Some(config.quicksave_slot);
                 }
                 if config.is_read_only {
                     load_backup_recording!();
@@ -702,6 +712,7 @@ impl Game {
             let save_path = start_save_path.unwrap_or(&save_paths[config.quicksave_slot]);
             match SaveState::from_file(&save_path, &mut save_buffer) {
                 Ok(state) => {
+                    cached_savestate_slot = save_paths.iter().position(|path| path == save_path);
                     let (rep, ren) = state.clone().load_into(self);
                     config.current_frame = rep.frame_count();
 
@@ -723,6 +734,8 @@ impl Game {
                                     replay = rep
                                 },
                             }
+                        } else {
+                            replay = rep;
                         }
                     } else {
                         replay = rep;
@@ -792,12 +805,23 @@ impl Game {
                 WindowKind::Keybindings => windows.push((Box::new(keybinds::KeybindWindow::open(0)), false)),
                 WindowKind::Macro(id) => windows.push((Box::new(macro_window::MacroWindow::open(*id)), false)),
                 WindowKind::Console(id) => windows.push((Box::new(console::ConsoleWindow::open(*id)), false)),
+                WindowKind::TimeTree => windows.push((Box::new(time_tree_window::TimeTreeWindow::open(0)), false)),
                 WindowKind::Control
                 | WindowKind::Game
                 | WindowKind::InstanceReports
                 | WindowKind::Input
                 | WindowKind::Savestates => panic!("Control windows can not be stored in project config"),
             }
+        }
+
+        let mut time_tree = TimeTree::from_savestates(
+            &save_paths, &mut save_buffer, &savestate.replay, cached_savestate_slot,
+        );
+        if config.current_frame == 0 {
+            // A paused start may have a quicksave from a different timeline.
+            time_tree.match_current_replay(&replay, 0);
+        } else {
+            time_tree.set_branch_to_quicksave();
         }
 
         /* ----------------------
@@ -841,12 +865,12 @@ impl Game {
             win_padding: Vec2(0.0, 0.0),
             modal_window_handler: None,
         }
-        .run(&mut context);
+        .run(&mut context, &mut time_tree);
     }
 }
 
 impl UIState<'_> {
-    fn run(mut self, context: &mut imgui::Context) {
+    fn run(mut self, context: &mut imgui::Context, time_tree: &mut TimeTree) {
         'gui: loop {
             let time_start = Instant::now();
 
@@ -870,7 +894,7 @@ impl UIState<'_> {
             // ImGui windows
             // todo: maybe separate control logic from the windows at some point so we can close control/savestate/input windows
             //       and still have the keyboard shortcuts and everything working. Collapsing them is good enough for now.
-            if !self.update_windows(&mut frame, &fps_text) {
+            if !self.update_windows(&mut frame, &fps_text, time_tree) {
                 break 'gui;
             }
 
@@ -1065,7 +1089,7 @@ impl UIState<'_> {
 
     /// Updates all imgui windows (including the context menus and menu bar)
     /// Returns false if the application should exit
-    fn update_windows(&mut self, frame: &mut imgui::Ui, fps_text: &String) -> bool {
+    fn update_windows(&mut self, frame: &mut imgui::Ui, fps_text: &String, time_tree: &mut TimeTree) -> bool {
         // Update menu bar
         if !self.show_menu_bar(frame) {
             return false;
@@ -1082,6 +1106,7 @@ impl UIState<'_> {
             new_rand: &mut self.new_rand,
             err_string: &mut self.err_string,
             replay: &mut self.replay,
+            time_tree,
             config: &mut self.config,
 
             keyboard_state: &mut self.keyboard_state,

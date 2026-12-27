@@ -117,7 +117,7 @@ pub struct SaveState {
 
     audio_state: AudioState,
 
-    replay: Replay,
+    pub(super) replay: Replay,
     screenshot: Box<[u8]>,
     zbuffer: Box<[f32]>,
 }
@@ -340,13 +340,15 @@ impl SaveState {
             Ok(()) => {
                 match lz4::compress_to_vec(buffer.bin_buf.as_slice(), buffer.lz4_buf.as_mut(), lz4::ACC_LEVEL_DEFAULT) {
                     Ok(_length) => {
-                        match OpenOptions::new().create(true).write(true).truncate(true).open(path).and_then(|mut f| {
-                            f.write_u64::<LE>(buffer.bin_buf.len() as u64)
-                                .and_then(|_| f.write_all(buffer.lz4_buf.as_slice()))
-                        }) {
-                            Ok(()) => Ok(()),
-                            Err(e) => Err(WriteError::IOErr(e)),
-                        }
+                        let mut file = OpenOptions::new()
+                            .create(true)
+                            .write(true)
+                            .truncate(true)
+                            .open(path)
+                            .map_err(WriteError::IOErr)?;
+                        file.write_u64::<LE>(buffer.bin_buf.len() as u64)
+                            .and_then(|_| file.write_all(&buffer.lz4_buf))
+                            .map_err(WriteError::IncompleteWrite)
                     },
                     Err(err) => Err(WriteError::CompressErr(err)),
                 }
@@ -377,6 +379,7 @@ pub enum ReadError {
 #[derive(Debug)]
 pub enum WriteError {
     IOErr(io::Error),
+    IncompleteWrite(io::Error),
     CompressErr(lzzzz::Error),
     SerializeErr(Box<bincode::ErrorKind>),
 }

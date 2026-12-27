@@ -13,6 +13,7 @@ use crate::{
 
 use super::popup_dialog::{string_input::RNGSelect, Dialog, DialogState};
 use imgui::*;
+use std::collections::BTreeMap;
 
 #[derive(PartialEq, Eq)]
 enum MouseSelection {
@@ -36,6 +37,7 @@ pub struct InputEditWindow {
     keys: Vec<u8>,
     states: Vec<Vec<KeyState>>,
     last_frame: usize,
+    last_rerecords: u64,
     scroll_y: f32,
     hovered_text: Option<&'static str>,
     scroll_to_current_frame: bool,
@@ -147,10 +149,12 @@ impl Window for InputEditWindow {
 
     fn show_window(&mut self, info: &mut EmulatorContext) {
         // todo: figure out a better system for when to update this.
-        if self.last_frame != info.config.current_frame || !self.updated {
+        let frame_changed = self.last_frame != info.config.current_frame || !self.updated;
+        if frame_changed || self.last_rerecords != info.config.rerecords {
             self.updated = true;
             self.last_frame = info.config.current_frame;
-            self.scroll_to_current_frame = true;
+            self.last_rerecords = info.config.rerecords;
+            self.scroll_to_current_frame |= frame_changed;
             self.update_keys(info.replay);
         }
 
@@ -174,6 +178,7 @@ impl Window for InputEditWindow {
                     new_mouse_pos.1,
                     info.replay,
                 );
+                info.time_tree.rewind_branch(frame);
             }
             self.setting_mouse_pos_for_frame = None;
             self.setting_mouse_pos_end_frame = None;
@@ -202,6 +207,12 @@ impl Window for InputEditWindow {
             ) {
                 let mut row_color_stack = RowColorStack::new(info.frame);
 
+                // Leave the header blank so the frame seek area doesn't suggest loading a specific slot.
+                info.frame.table_setup_column_with(TableColumnSetup::with_flags_and_init_width_or_weight(
+                    "",
+                    TableColumnFlags::WIDTH_FIXED | TableColumnFlags::NO_RESIZE | TableColumnFlags::NO_REORDER,
+                    TOTAL_INPUT_TABLE_HEIGHT,
+                ));
                 info.frame.table_setup_column_with(TableColumnSetup::with_flags("Frame", TableColumnFlags::NO_REORDER));
                 for key in self.keys.iter() {
                     if let Ok(button) = Button::try_from(*key) {
@@ -306,6 +317,7 @@ impl Window for InputEditWindow {
                 for frame_index in start..(end + 1) {
                     info.replay.get_frame_mut(frame_index).unwrap().new_seed = new_seed.clone();
                 }
+                info.time_tree.rewind_branch(start);
                 self.is_selecting = MouseSelection::None; // Once the dialog is submitted, stop displaying the selection
             },
             DialogState::Open => {
@@ -333,8 +345,8 @@ impl Openable<Self> for InputEditWindow {
 }
 
 impl InputEditWindow {
-    const ADDITIONAL_COLUMNS: usize = 3; // Frame counter, RNG Seed and Mouse columns
-    const ADDITIONAL_COLUMNS_INFRONT: usize = 1; // How many of the above column are in front of all the key buttons (only Frame column)
+    const ADDITIONAL_COLUMNS: usize = 4; // Save, Frame, RNG and Mouse
+    const ADDITIONAL_COLUMNS_INFRONT: usize = 2; // Save and Frame precede the key columns
 
     fn new() -> Self {
         Self {
@@ -343,6 +355,7 @@ impl InputEditWindow {
             keys: Vec::new(),
             states: Vec::new(),
             last_frame: 0,
+            last_rerecords: 0,
             scroll_y: 0.0,
             hovered_text: None,
             scroll_to_current_frame: false,
@@ -418,6 +431,7 @@ impl InputEditWindow {
                     let frame_index = self.context_menu_indices.0;
 
                     self.update_replay_keystate(frame_index, key_index, self.context_menu_keystate, replay);
+                    info.time_tree.rewind_branch(frame_index);
 
                     self.is_selecting = MouseSelection::None;
                     self.context_menu = false;
@@ -430,6 +444,7 @@ impl InputEditWindow {
                     for frame_index in start..end {
                         self.update_replay_keystate(frame_index, key_index, state, replay);
                     }
+                    info.time_tree.rewind_branch(start);
 
                     self.is_selecting = MouseSelection::None;
                     self.context_menu = false;
@@ -444,25 +459,26 @@ impl InputEditWindow {
             let end = usize::max(self.selection_start_index, self.selection_end_index);
 
             if frame.menu_item("Add 1 frame before") {
-                self.add_frames(info.replay, start, 1);
+                self.add_frames(info, start, 1);
                 self.context_menu = false;
             } else if frame.menu_item("Add 10 frames before") {
-                self.add_frames(info.replay, start, 10);
+                self.add_frames(info, start, 10);
                 self.context_menu = false;
             } else if frame.menu_item("Add 50 frames before") {
-                self.add_frames(info.replay, start, 50);
+                self.add_frames(info, start, 50);
                 self.context_menu = false;
             } else if frame.menu_item("Add 1 frame after") {
-                self.add_frames(info.replay, start, 1);
+                self.add_frames(info, start, 1);
                 self.context_menu = false;
             } else if frame.menu_item("Add 10 frames after") {
-                self.add_frames(info.replay, start, 10);
+                self.add_frames(info, start, 10);
                 self.context_menu = false;
             } else if frame.menu_item("Add 50 frames after") {
-                self.add_frames(info.replay, start, 50);
+                self.add_frames(info, start, 50);
                 self.context_menu = false;
             } else if frame.menu_item("Delete frame(s)") {
                 self.delete_frames(replay, start, end);
+                info.time_tree.rewind_branch(start);
                 self.context_menu = false;
             } else if frame.menu_item("Set Mouse") {
                 if let Some(current_frame) = replay.get_frame(start) {
@@ -668,10 +684,40 @@ impl InputEditWindow {
         }
 
         let start_index = clipped_above as usize;
+        let visible_rows = start_index..clipped_below as usize;
+        let mut saves_by_frame = BTreeMap::new();
+        for (slot, &node_id) in info.time_tree.savestate_nodes.iter().enumerate() {
+            let Some(id) = node_id else { continue };
+            let save_frame = info.time_tree.nodes[id].as_ref().unwrap().frame;
+            if !visible_rows.contains(&save_frame) {
+                continue;
+            }
+            // Slots are in ascending order. Only a current-path save can replace an earlier slot.
+            let on_path = info.time_tree.validate_savestate(id);
+            let entry = saves_by_frame.entry(save_frame).or_insert((slot + 1, on_path));
+            if on_path && !entry.1 {
+                *entry = (slot + 1, true);
+            }
+        }
+
+        let _align = frame.push_style_var(StyleVar::SelectableTextAlign([0.5, 0.5]));
+        let double_click = frame.is_mouse_double_clicked(imgui::MouseButton::Left);
+        let mut seek_target = None;
+        let mut draw_number = |label: &str, row: usize| {
+            let _id = frame.push_id_usize(row);
+            let _spacing = frame.push_style_var(StyleVar::ItemSpacing([0.0, 0.0]));
+            let _hovered = frame.push_style_color(StyleColor::HeaderHovered, [0.0; 4]);
+            let _active = frame.push_style_color(StyleColor::HeaderActive, [0.0; 4]);
+            frame.selectable_config(label).size([0.0, TOTAL_INPUT_TABLE_HEIGHT]).build();
+            if double_click && frame.is_item_hovered() {
+                seek_target = Some(row);
+            }
+        };
+
         if start_index < config.current_frame {
             row_color_stack.set_table_color(TableColor::DISABLED);
         }
-        for i in start_index..(clipped_below as usize) {
+        for i in visible_rows {
             frame.table_next_row_with_height(TableRowFlags::empty(), TOTAL_INPUT_TABLE_HEIGHT);
 
             if self.is_selecting != MouseSelection::None
@@ -687,7 +733,14 @@ impl InputEditWindow {
             }
 
             frame.table_set_column_index(0);
-            frame.text(i.to_string());
+            let save = saves_by_frame.get(&i);
+            if let Some((_, true)) = save {
+                frame.table_set_bg_color(TableBgTarget::CELL_BG, frame.style_color(StyleColor::Button));
+            }
+            let label = save.map(|(slot, _)| format!("{slot}###save"));
+            draw_number(label.as_deref().unwrap_or("###save"), i);
+            frame.table_set_column_index(1);
+            draw_number(&format!("{i}##frame"), i);
 
             let mut any_button_hovered = false;
             for j in 0..self.keys.len() {
@@ -776,6 +829,7 @@ impl InputEditWindow {
                         None | Some(FrameRng::Override(_)) => 1,
                         Some(FrameRng::Increment(count)) => count + 1,
                     }));
+                    info.time_tree.rewind_branch(i);
                 } else if frame.is_mouse_clicked(imgui::MouseButton::Right) {
                     current_frame.new_seed = match current_frame.new_seed {
                         None => None,
@@ -788,8 +842,10 @@ impl InputEditWindow {
                             }
                         },
                     };
+                    info.time_tree.rewind_branch(i);
                 } else if frame.is_mouse_clicked(imgui::MouseButton::Middle) {
                     current_frame.new_seed = None;
+                    info.time_tree.rewind_branch(i);
                 }
             }
             let current_frame = replay.get_frame(i).unwrap();
@@ -832,6 +888,7 @@ impl InputEditWindow {
                         prev_frame.map(|f| f.mouse_y).unwrap_or(0),
                         *replay,
                     );
+                    info.time_tree.rewind_branch(i);
                 }
             }
 
@@ -858,12 +915,16 @@ impl InputEditWindow {
                 (float_count - clipped_below) * TOTAL_INPUT_TABLE_HEIGHT,
             );
         }
+        if let Some(target) = seek_target {
+            info.seek_to_frame(target);
+        }
     }
 
     fn check_selection(&mut self, info: &mut EmulatorContext) {
         match self.is_selecting {
             MouseSelection::Left => {
                 if info.frame.is_mouse_released(imgui::MouseButton::Left) {
+                    let start = usize::min(self.selection_start_index, self.selection_end_index);
                     if self.selection_start_index == self.selection_end_index {
                         let mut target_state =
                             self.states[self.selection_start_index][self.selection_column.unwrap()].clone();
@@ -877,7 +938,6 @@ impl InputEditWindow {
                         );
                     } else {
                         let key_index = self.selection_column.unwrap();
-                        let start = usize::min(self.selection_start_index, self.selection_end_index);
                         let end = usize::max(self.selection_start_index, self.selection_end_index);
                         for frame_index in start..end {
                             let mut target_state = self.states[frame_index][key_index].clone();
@@ -886,6 +946,7 @@ impl InputEditWindow {
                             self.update_replay_keystate(frame_index, key_index, target_state, info.replay);
                         }
                     }
+                    info.time_tree.rewind_branch(start);
                     self.is_selecting = MouseSelection::None;
                 }
             },
@@ -910,15 +971,16 @@ impl InputEditWindow {
         }
     }
 
-    fn add_frames(&mut self, replay: &mut Replay, index: usize, count: usize) {
+    fn add_frames(&mut self, info: &mut EmulatorContext, index: usize, count: usize) {
         if count != 0 {
             let mut i = count;
             while i != 0 {
                 i -= 1;
-                replay.insert_new_frame(index);
+                info.replay.insert_new_frame(index);
             }
 
-            self.update_keys(replay);
+            info.time_tree.rewind_branch(index);
+            self.update_keys(info.replay);
         }
     }
 

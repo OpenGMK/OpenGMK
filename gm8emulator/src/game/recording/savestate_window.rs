@@ -23,10 +23,13 @@ impl Window for SaveStateWindow {
     }
 
     fn show_window(&mut self, info: &mut EmulatorContext) {
+        let read_only = info.config.is_read_only;
+        let (width, select_x) = if read_only { (246.0, 167.0) } else { (225.0, 146.0) };
         info.frame
             .window("Savestates")
             .position([306.0, 8.0], imgui::Condition::FirstUseEver)
-            .size([225.0, 330.0], imgui::Condition::FirstUseEver)
+            .size([width, 330.0], imgui::Condition::FirstUseEver)
+            .size_constraints([width, 0.0], [width, f32::MAX])
             .build(|| {
                 if info.keybind_pressed(Binding::SelectNext) {
                     let mut slot = info.config.quicksave_slot;
@@ -94,11 +97,30 @@ impl Window for SaveStateWindow {
                         if info.frame.button_with_size_and_pos(&self.load_text[i], Vec2(60.0, 20.0), Vec2(75.0, y))
                             && *info.startup_successful
                         {
-                            info.savestate_load(i);
+                            info.savestate_load(i, !read_only);
                         }
 
-                        if info.frame.button_with_size_and_pos(&self.select_text[i], Vec2(60.0, 20.0), Vec2(146.0, y))
-                            && info.config.quicksave_slot != i
+                        if read_only {
+                            let ui = info.frame;
+                            let _id = ui.push_id_usize(i);
+                            ui.set_cursor_pos([136.0, y]);
+                            let padding = ui.push_style_var(imgui::StyleVar::FramePadding([2.0, 3.5]));
+                            if ui.arrow_button("##more", imgui::Direction::Down) {
+                                ui.open_popup("load_options");
+                            }
+                            padding.end();
+                            if let Some(_popup) = ui.begin_popup("load_options") {
+                                if ui.menu_item("Load with Replay") && *info.startup_successful {
+                                    info.savestate_load(i, true);
+                                }
+                            }
+                        }
+
+                        if info.frame.button_with_size_and_pos(
+                            &self.select_text[i],
+                            Vec2(60.0, 20.0),
+                            Vec2(select_x, y),
+                        ) && info.config.quicksave_slot != i
                         {
                             info.savestate_set_quicksave_slot(i);
                         }

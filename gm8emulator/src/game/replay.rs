@@ -22,7 +22,7 @@ pub struct Replay {
     pub startup_events: Vec<Event>,
 
     // List of frames in this replay.
-    frames: Vec<Frame>,
+    pub(super) frames: Vec<Frame>,
 }
 
 #[derive(Eq, PartialEq, Clone, Debug, Serialize, Deserialize)]

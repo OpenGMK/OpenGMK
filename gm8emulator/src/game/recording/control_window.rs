@@ -30,7 +30,7 @@ impl Window for ControlWindow {
             self.update_texts(info);
 
             let run_until_frame = if let Some(frame) = *info.run_until_frame {
-                if frame > info.config.current_frame {
+                if frame > info.config.current_frame && (!info.config.is_read_only || frame <= info.replay.frame_count()) {
                     true
                 } else {
                     *info.run_until_frame = None;
@@ -63,7 +63,7 @@ impl Window for ControlWindow {
                 || info.keybind_pressed(Binding::Quickload)
             {
                 if *info.startup_successful {
-                    info.savestate_load(info.config.quicksave_slot);
+                    info.savestate_load(info.config.quicksave_slot, !info.config.is_read_only);
                 }
             }
 
@@ -131,6 +131,9 @@ impl Window for ControlWindow {
             if info.frame.button_with_size(read_only_label, [content_width, 20.0])
                 || info.keybind_pressed(Binding::ToggleReadOnly)
             {
+                if info.config.is_read_only {
+                    *info.run_until_frame = None;
+                }
                 info.config.is_read_only = !info.config.is_read_only;
                 info.config.save();
             }
@@ -264,6 +267,7 @@ impl ControlWindow {
             // if we write a new frame in the middle of the recording, truncate all following frames
             if info.replay.frame_count() > info.config.current_frame {
                 info.replay.truncate_frames(info.config.current_frame);
+                info.time_tree.rewind_branch(info.config.current_frame);
             }
 
             let new_frame = info.replay.new_frame();
@@ -289,13 +293,14 @@ impl ControlWindow {
             *info.game_running = false;
         }
 
-        info.config.current_frame += 1;
-
         if !info.config.is_read_only {
             for ev in info.game.stored_events.iter() {
                 frame.events.push(ev.clone());
             }
         }
+        info.time_tree.advance_branch(info.config.current_frame, frame);
+        info.config.current_frame += 1;
+
         info.game.stored_events.clear();
         for (i, state) in info.keyboard_state.iter_mut().enumerate() {
             state.reset_to(info.game.input.keyboard_check_direct(i as u8));
